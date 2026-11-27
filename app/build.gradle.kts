@@ -15,7 +15,7 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = "0.1.0-mvp"
 
         // 精简：TV/盒子只保留 ARM 架构，剔除 x86/x86_64
         ndk {
