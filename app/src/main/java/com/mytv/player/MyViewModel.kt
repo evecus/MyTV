@@ -40,7 +40,13 @@ class MyViewModel(application: Application) : AndroidViewModel(application) {
     fun setSpeed(speed: Float) { viewModelScope.launch { settingsRepo.setSpeed(speed) } }
     fun setAutoNext(enabled: Boolean) { viewModelScope.launch { settingsRepo.setAutoNext(enabled) } }
     fun setLandscapeOnly(enabled: Boolean) { viewModelScope.launch { settingsRepo.setLandscapeOnly(enabled) } }
-    fun setPlatform(platformId: Int) { viewModelScope.launch { settingsRepo.setPlatform(platformId) } }
+    /** 设置平台；onDone 在设置写入 DataStore 完成后回调（用于"确认后重启 App"保证时序） */
+    fun setPlatform(platformId: Int, onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            settingsRepo.setPlatform(platformId)
+            onDone?.invoke()
+        }
+    }
 
     private val _history = MutableStateFlow<List<WatchHistory>>(emptyList())
     val history: StateFlow<List<WatchHistory>> = _history.asStateFlow()

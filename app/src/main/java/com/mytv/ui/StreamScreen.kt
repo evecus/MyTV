@@ -23,9 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -69,11 +67,8 @@ fun StreamScreen(
     val uiState by viewModel.uiState.collectAsState()
     val currentIndex by viewModel.currentIndex.collectAsState()
     val controlsVisible by viewModel.controlsVisible.collectAsState()
-    val resumedFrom by viewModel.resumedFrom.collectAsState()
     val favoriteToast by viewModel.favoriteToast.collectAsState()
     val focusRequester = remember { FocusRequester() }
-    // 首次进入显示操作引导，4 秒后自动消失
-    var showGuide by remember { mutableStateOf(true) }
 
     // 收藏提示 2 秒后自动消失
     LaunchedEffect(favoriteToast) {
@@ -81,11 +76,6 @@ fun StreamScreen(
             kotlinx.coroutines.delay(2_000)
             viewModel.clearFavoriteToast()
         }
-    }
-
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(4_000)
-        showGuide = false
     }
 
     Box(
@@ -98,17 +88,13 @@ fun StreamScreen(
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.Enter, Key.DirectionCenter -> {
-                        if (showGuide) {
-                            showGuide = false // 引导显示时按 OK 仅关闭引导
-                        } else {
-                            when (uiState) {
-                                is StreamUiState.Error -> viewModel.loadInitial() // 错误态重试
-                                is StreamUiState.Ready -> {
-                                    viewModel.togglePlayPause()
-                                    viewModel.toggleControls()
-                                }
-                                else -> {}
+                        when (uiState) {
+                            is StreamUiState.Error -> viewModel.loadInitial() // 错误态重试
+                            is StreamUiState.Ready -> {
+                                viewModel.togglePlayPause()
+                                viewModel.toggleControls()
                             }
+                            else -> {}
                         }
                         true
                     }
@@ -156,24 +142,6 @@ fun StreamScreen(
                     viewModel = viewModel,
                     onPageChanged = { viewModel.onPageChanged(it) },
                 )
-                // 续播提示（顶部，命中历史进度时短暂显示）
-                if (resumedFrom > 0L) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .background(Color(0x99000000))
-                            .padding(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "继续上次观看 ${resumedFrom / 1000} 秒",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                        )
-                    }
-                }
-
                 // 信息浮层（全屏，不随 pager 滚动）
                 if (controlsVisible) {
                     viewModel.currentVideo?.let { StreamInfoOverlay(it) }
@@ -181,8 +149,9 @@ fun StreamScreen(
             }
         }
 
-        // 收藏提示（居中 Toast）
-        if (favoriteToast != null) {
+        // 收藏提示（居中 Toast）—— 用局部变量避免委托属性无法 smart cast
+        val toastText = favoriteToast
+        if (toastText != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -190,31 +159,10 @@ fun StreamScreen(
                     .padding(horizontal = 32.dp, vertical = 18.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = favoriteToast!!, color = Color.White, fontSize = 22.sp)
+                Text(text = toastText, color = Color.White, fontSize = 22.sp)
             }
         }
 
-        // 首次进入操作引导（4 秒后消失）
-        if (showGuide) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(Color(0xE6000000), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 40.dp, vertical = 32.dp),
-            ) {
-                Column {
-                    Text("遥控器操作指南", color = Color.White, fontSize = 26.sp)
-                    Spacer(Modifier.height(18.dp))
-                    GuideRow("上 / 下", "切换视频")
-                    GuideRow("OK", "暂停 / 显示信息")
-                    GuideRow("左 / 右", "快退 / 快进 10 秒")
-                    GuideRow("菜单键", "收藏 / 取消收藏")
-                    GuideRow("返回键", "退出全屏，进入导航主页（小窗续播）")
-                    Spacer(Modifier.height(14.dp))
-                    Text("导航主页可进入「我的」页", color = Color(0xFFBBBBBB), fontSize = 14.sp)
-                }
-            }
-        }
     }
 
     LaunchedEffect(Unit) {
@@ -288,19 +236,6 @@ private fun VideoPage(
     }
 }
 
-@Composable
-private fun GuideRow(key: String, action: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = key,
-            color = Color(0xFF4FC3F7),
-            fontSize = 18.sp,
-            modifier = Modifier.width(96.dp),
-        )
-        Text(text = action, color = Color.White, fontSize = 18.sp)
-    }
-    Spacer(Modifier.height(6.dp))
-}
 
 @Composable
 private fun BoxScope.StreamInfoOverlay(video: VideoInfo) {
