@@ -30,13 +30,12 @@ sealed interface StreamUiState {
 }
 
 /**
- * 沉浸式视频流 ViewModel（播放器 + 续播 + 自动连播）。
+ * 沉浸式视频流 ViewModel（第四步：预加载 + 续播）。
  *
- * 播放队列策略：
- *  队列只放当前一个视频；切下一个统一走 onPageChanged -> playAt 重建，
- *  保证「播放器当前项 / 索引 / UI」一致。
- *  自动连播（开）：播完触发 STATE_ENDED -> 切下一个；到流末尾自动加载更多。
- *  自动连播（关）：repeatMode=ONE，当前视频循环播放。
+ * 预加载策略 —— 滑动窗口队列：
+ *  播放器队列始终维持 [当前, 下一个]，ExoPlayer 自动预缓冲下一个。
+ *  下滑时 seekToNext() 直接播放已缓冲的下一个（零延迟），随后补窗口。
+ *  上滑/跳跃无法用队列回退，重建队列并 seek 到历史位置。
  *
  * 进度记忆 —— Room：
  *  每 3 秒保存当前播放位置；切换视频前立即保存。
@@ -74,6 +73,10 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    /** 是否命中续播（UI 可提示"继续上次观看"） */
+    private val _resumedFrom = MutableStateFlow<Long>(0L)
+    val resumedFrom: StateFlow<Long> = _resumedFrom.asStateFlow()
 
     val currentVideo: VideoInfo?
         get() = (uiState.value as? StreamUiState.Ready)?.videos?.getOrNull(currentIndex.value)
@@ -140,6 +143,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 if (isFirstCollect || platformChanged) {
                     repository.setSource(createSource(settings.platform))
                     repository.landscapeOnly = settings.landscapeOnly
+                    _resumedFrom.value = 0L
                     loadInitial()
                     return@collect
                 }
@@ -181,20 +185,35 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 页面切换：统一重建队列播放，保证「播放器当前项 / 索引 / UI」三者一致。
-     * 自动连播（STATE_ENDED）与手动上下滑都走这里。
+     * 页面切换。
+     * 只处理"下移一格"走 seekToNext 零延迟；其余情况重建队列。
      */
     fun onPageChanged(index: Int) {
         if (index == _currentIndex.value) return
         val list = (uiState.value as? StreamUiState.Ready)?.videos ?: return
         if (index !in list.indices) return
 
-        // 切换前保存当前视频进度（此时 _currentIndex 仍是旧值）
+        // 切换前保存当前进度
         saveProgressNow()
-        _currentIndex.value = index
-        playAt(index)
 
-        // 接近末尾时预加载更多数据（不影响当前播放）
+        if (index == _currentIndex.value + 1 && exoPlayer.hasNextMediaItem()) {
+            // 下滑一格：播放已预缓冲的下一个
+            exoPlayer.seekToNext()
+            _currentIndex.value = index
+            // 补充窗口：移除已播的第一个，追加新的下一个
+            exoPlayer.removeMediaItem(0)
+            if (index + 1 < list.size) {
+                exoPlayer.addMediaItem(
+                    MediaItem.fromUri(list[index + 1].playUrlFor(currentSettings.qualityMode) ?: "")
+                )
+            }
+            applyResumePosition(list[index])
+        } else {
+            // 上滑或跳跃：重建队列 [当前, 下一个]
+            _currentIndex.value = index
+            playAt(index)
+        }
+
         if (index >= list.size - 2) loadMore()
     }
 
@@ -202,10 +221,13 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     private fun playAt(index: Int) {
         val list = (uiState.value as? StreamUiState.Ready)?.videos ?: return
         val mode = currentSettings.qualityMode
-        // 队列只放当前视频：自动连播由 STATE_ENDED 事件驱动切下一个。
-        // 若预放下一个，REPEAT_MODE_OFF 会把它自动播掉且不更新索引，造成连播错位/重复。
-        val url = list.getOrNull(index)?.playUrlFor(mode) ?: return
-        exoPlayer.setMediaItems(listOf(MediaItem.fromUri(url)), 0, 0L)
+        val items = mutableListOf<MediaItem>()
+        list.getOrNull(index)?.playUrlFor(mode)?.let { items.add(MediaItem.fromUri(it)) }
+        // 预加载下一个
+        list.getOrNull(index + 1)?.playUrlFor(mode)?.let { items.add(MediaItem.fromUri(it)) }
+        if (items.isEmpty()) return
+
+        exoPlayer.setMediaItems(items, 0, 0L)
         exoPlayer.prepare()
         exoPlayer.play()
         applyResumePosition(list[index])
@@ -216,8 +238,10 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val pos = historyDao.resumePosition(video.awemeId, video.platformId) ?: 0L
             if (pos > 0L) {
-                // 命中历史进度则续播（不再显示提示）
                 exoPlayer.seekTo(pos)
+                _resumedFrom.value = pos
+            } else {
+                _resumedFrom.value = 0L
             }
         }
     }

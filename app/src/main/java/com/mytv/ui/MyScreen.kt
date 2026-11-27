@@ -26,7 +26,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,14 +54,12 @@ import com.mytv.player.MyViewModel
 /**
  * 「我的」页 —— 观看历史 / 我的收藏 / 播放设置。
  *
- * 遥控器（焦点可在「顶部导航栏」与「内容区」间切换）：
- *   上      -> 内容区到顶时跳到顶部导航栏（焦点落在当前 Tab）；否则内容区上移
- *   下      -> 从导航栏回到内容区顶部；或在内容区下移
- *   左/右   -> 导航栏内移动焦点 / 内容区：列表页左右移动卡片焦点、设置页调整数值（均不切 Tab）
- *   说明    -> Tab 只能通过顶部导航栏切换（左右移焦点 + OK 确认）；内容区四向键只移动焦点
- *   OK     -> 导航栏内确认：切到焦点所在 Tab 并显示内容，焦点留在导航栏原位 / 内容区播放或切换设置值
- *   删除键  -> 删除选中项（历史/收藏页，仅内容区）
- *   返回键  -> 回到视频流
+ * 遥控器：
+ *   上/下  -> 列表项间移动（±3，三列网格）/ 设置项间移动
+ *   左/右  -> 切换 Tab（历史 / 收藏 / 设置）/ 修改设置值
+ *   OK     -> 播放选中视频 / 循环切换设置值
+ *   删除键 -> 删除选中项（历史/收藏页）
+ *   返回键 -> 回到视频流
  */
 @Composable
 fun MyScreen(
@@ -85,11 +82,6 @@ fun MyScreen(
     var selected by remember { mutableIntStateOf(0) }
     // 设置页当前选中项：0=平台 1=清晰度 2=倍速 3=自动连播 4=仅横屏
     var settingSelected by remember { mutableIntStateOf(0) }
-    // 焦点区域：true=顶部导航栏，false=内容区。上键到顶进入导航，下键离开导航回到内容
-    var navFocused by remember { mutableStateOf(false) }
-    // 导航栏内的焦点索引（0=观看历史 1=我的收藏 2=播放设置），与当前显示的 tab 分离：
-    // 左右键只移动这个焦点，按 OK 确认后才把内容 tab 切到它
-    var navSelected by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
@@ -127,41 +119,17 @@ fun MyScreen(
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.DirectionUp, Key(KeyEvent.KEYCODE_CHANNEL_UP) -> {
-                        if (navFocused) {
-                            // 已在导航栏：仍在导航栏内，不越界
-                            true
-                        } else {
-                            // 内容区：到顶则进入导航栏，否则内容区上移
-                            val atTop = if (tab == 2) settingSelected == 0 else selected < 3
-                            if (atTop) {
-                                navSelected = tab // 焦点先落在当前显示的 Tab 上
-                                navFocused = true
-                            } else if (tab == 2) {
-                                settingSelected -= 1
-                            } else {
-                                selected -= 3
-                            }
-                            true
-                        }
+                        if (tab == 2) settingSelected = (settingSelected - 1).coerceAtLeast(0)
+                        else selected = (selected - 3).coerceAtLeast(0)
+                        true
                     }
                     Key.DirectionDown, Key(KeyEvent.KEYCODE_CHANNEL_DOWN) -> {
-                        if (navFocused) {
-                            // 导航栏 -> 内容区顶部：仅移动焦点并归位到第一行，不切换 Tab（切 Tab 只在 OK 确认时发生）
-                            if (tab == 2) settingSelected = 0 else selected = 0
-                            navFocused = false
-                            true
-                        } else {
-                            // 内容区下移
-                            if (tab == 2) settingSelected = (settingSelected + 1).coerceAtMost(settingCount - 1)
-                            else selected = (selected + 3).coerceAtMost((list.size - 1).coerceAtLeast(0))
-                            true
-                        }
+                        if (tab == 2) settingSelected = (settingSelected + 1).coerceAtMost(settingCount - 1)
+                        else selected = (selected + 3).coerceAtMost((list.size - 1).coerceAtLeast(0))
+                        true
                     }
                     Key.DirectionLeft -> {
-                        if (navFocused) {
-                            // 导航栏内：只移动焦点，不切换内容 Tab
-                            navSelected = (navSelected - 1).coerceAtLeast(0)
-                        } else if (tab == 2) {
+                        if (tab == 2) {
                             // 设置页：减小当前项的值
                             when (settingSelected) {
                                 0 -> cyclePlatform(-1)
@@ -171,16 +139,12 @@ fun MyScreen(
                                 4 -> viewModel.setLandscapeOnly(!settings.landscapeOnly)
                             }
                         } else {
-                            // 列表/收藏页：左右移动焦点（三列网格左移一格），不切 Tab
-                            selected = (selected - 1).coerceAtLeast(0)
+                            viewModel.setTab((tab - 1).coerceAtLeast(0)); selected = 0
                         }
                         true
                     }
                     Key.DirectionRight -> {
-                        if (navFocused) {
-                            // 导航栏内：只移动焦点，不切换内容 Tab
-                            navSelected = (navSelected + 1).coerceAtMost(2)
-                        } else if (tab == 2) {
+                        if (tab == 2) {
                             // 设置页：增大当前项的值
                             when (settingSelected) {
                                 0 -> cyclePlatform(1)
@@ -190,33 +154,25 @@ fun MyScreen(
                                 4 -> viewModel.setLandscapeOnly(!settings.landscapeOnly)
                             }
                         } else {
-                            // 列表/收藏页：左右移动焦点（三列网格右移一格），不切 Tab
-                            selected = (selected + 1).coerceAtMost((list.size - 1).coerceAtLeast(0))
+                            viewModel.setTab((tab + 1).coerceAtMost(2)); selected = 0
                         }
                         true
                     }
                     Key.Enter, Key.DirectionCenter -> {
-                        if (navFocused) {
-                            // 导航栏按 OK：确认切换到焦点所在 Tab，内容随之切换；焦点仍在导航栏原位
-                            // （要进内容区需再按下键，避免焦点从导航栏突然弹走）
-                            viewModel.setTab(navSelected)
-                            selected = 0
-                        } else {
-                            when (tab) {
-                                0, 1 -> list.getOrNull(selected)?.let { onPlay(it.awemeId) }
-                                2 -> when (settingSelected) {
-                                    0 -> cyclePlatform(1)
-                                    1 -> viewModel.setQualityMode((currentQuality + 1) % qualityCount)
-                                    2 -> viewModel.setSpeed(SettingsRepository.SPEEDS[(currentSpeedIdx + 1) % speedCount])
-                                    3 -> viewModel.setAutoNext(!settings.autoNext)
-                                    4 -> viewModel.setLandscapeOnly(!settings.landscapeOnly)
-                                }
+                        when (tab) {
+                            0, 1 -> list.getOrNull(selected)?.let { onPlay(it.awemeId) }
+                            2 -> when (settingSelected) {
+                                0 -> cyclePlatform(1)
+                                1 -> viewModel.setQualityMode((currentQuality + 1) % qualityCount)
+                                2 -> viewModel.setSpeed(SettingsRepository.SPEEDS[(currentSpeedIdx + 1) % speedCount])
+                                3 -> viewModel.setAutoNext(!settings.autoNext)
+                                4 -> viewModel.setLandscapeOnly(!settings.landscapeOnly)
                             }
                         }
                         true
                     }
                     Key.Backspace, Key(KeyEvent.KEYCODE_FORWARD_DEL) -> {
-                        if (!navFocused && tab in 0..1) list.getOrNull(selected)?.let { viewModel.delete(it.awemeId) }
+                        if (tab in 0..1) list.getOrNull(selected)?.let { viewModel.delete(it.awemeId) }
                         true
                     }
                     Key.Escape, Key(KeyEvent.KEYCODE_BACK) -> { onBack(); true }
@@ -239,17 +195,16 @@ fun MyScreen(
                         .padding(horizontal = 14.dp, vertical = 4.dp),
                 )
                 Spacer(Modifier.width(16.dp))
-                TabChip("观看历史 (${history.size})", active = tab == 0, focused = navFocused && navSelected == 0)
+                TabChip("观看历史 (${history.size})", active = tab == 0)
                 Spacer(Modifier.width(14.dp))
-                TabChip("我的收藏 (${favorites.size})", active = tab == 1, focused = navFocused && navSelected == 1)
+                TabChip("我的收藏 (${favorites.size})", active = tab == 1)
                 Spacer(Modifier.width(14.dp))
-                TabChip("播放设置", active = tab == 2, focused = navFocused && navSelected == 2)
+                TabChip("播放设置", active = tab == 2)
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = if (navFocused) "【顶部导航】左右移动焦点 · OK 确认切换(焦点留原地) · 下键进入内容"
-                       else if (tab == 2) "上键回到顶部导航 · 上下选择 · 左右调整数值 · OK 循环切换"
-                       else "上键回到顶部导航 · 上下左右移动焦点(不切Tab) · OK 播放 · 删除键移除",
+                text = if (tab == 2) "上下选择 · 左右调整数值 · OK 循环切换 · 返回键回到播放"
+                       else "上下选择 · 左右切换 Tab · OK 播放 · 删除键移除 · 返回键回到播放",
                 color = Color(0xFF888888),
                 fontSize = 14.sp,
             )
@@ -259,13 +214,13 @@ fun MyScreen(
                 0, 1 -> ListContent(
                     tab = tab,
                     list = list,
-                    selected = if (navFocused) -1 else selected, // 导航聚焦时内容区不高亮
+                    selected = selected,
                     gridState = gridState,
                     onPlay = onPlay,
                 )
                 2 -> SettingsContent(
                     settings = settings,
-                    selected = if (navFocused) -1 else settingSelected,
+                    selected = settingSelected,
                     qualityLabels = SettingsRepository.QUALITY_LABELS,
                     speeds = SettingsRepository.SPEEDS,
                 )
@@ -345,7 +300,7 @@ private fun SettingsContent(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "视频平台：左右切换抖音/小红书/快手，切换后视频流与历史记录同步切换\n清晰度：抖音多档可选，小红书/快手为单一直链\n倍速：播放在线生效\n自动连播：开启后视频播完自动切到下一个；关闭则单个视频循环播放\n影视横屏优先：按「横屏+长视频+影视解说」加权排序（切换时重建视频流）",
+            text = "视频平台：左右切换抖音/小红书/快手，切换后视频流与历史记录同步切换\n清晰度：抖音多档可选，小红书/快手为单一直链\n倍速：播放在线生效\n自动连播：关闭则单个视频循环播放\n影视横屏优先：按「横屏+长视频+影视解说」加权排序（切换时重建视频流）",
             color = Color(0xFF888888),
             fontSize = 13.sp,
             lineHeight = 22.sp,
@@ -373,7 +328,7 @@ private fun SettingRow(label: String, value: String, selected: Boolean) {
 }
 
 @Composable
-private fun TabChip(text: String, active: Boolean, focused: Boolean) {
+private fun TabChip(text: String, active: Boolean) {
     Text(
         text = text,
         color = if (active) Color(0xFF000000) else Color(0xFFCCCCCC),
@@ -383,10 +338,6 @@ private fun TabChip(text: String, active: Boolean, focused: Boolean) {
             .background(
                 color = if (active) Color(0xFF00E5D4) else Color(0xFF2A2A2A),
                 shape = RoundedCornerShape(20.dp),
-            )
-            .then(
-                if (focused) Modifier.border(3.dp, Color(0xFFFFFFFF), RoundedCornerShape(20.dp))
-                else Modifier
             )
             .padding(horizontal = 20.dp, vertical = 8.dp),
     )
