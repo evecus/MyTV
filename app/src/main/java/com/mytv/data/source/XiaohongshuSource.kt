@@ -4,12 +4,12 @@ import com.mytv.data.VideoInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
  * 小红书数据源：Web SSR 两步链路。
- *  1. getFeedItems() 拉发现页卡片（含图文+视频），SSR 偶发空 feed，重试 3 次
+ *  1. getFeedItems() 内部已做 3 入口降级（发现页 → 首页 → 频道页），此处不再重复重试，
+ *     避免最坏 9 次请求反而触发风控
  *  2. 过滤 type=video 后并发 getVideo() 逐条取 masterUrl 直链
  */
 class XiaohongshuSource : VideoSource {
@@ -19,24 +19,15 @@ class XiaohongshuSource : VideoSource {
 
     override suspend fun loadFeed(page: Int, count: Int): Result<List<VideoInfo>> =
         withContext(Dispatchers.IO) {
-            var items: List<XhsFeedApi.FeedItem>? = null
-            var lastError: Throwable? = null
-            repeat(3) { attempt ->
-                val r = api.getFeedItems()
-                val got = r.getOrNull()
-                if (!got.isNullOrEmpty()) {
-                    items = got
-                    return@repeat
-                }
-                lastError = r.exceptionOrNull() ?: Exception("feed 返回空")
-                if (attempt < 2) delay(500)
+            val items = api.getFeedItems().getOrElse {
+                return@withContext Result.failure(it)
             }
-            if (items == null) {
-                return@withContext Result.failure(lastError ?: Exception("小红书 feed 拉取失败"))
+            if (items.isEmpty()) {
+                return@withContext Result.success(emptyList())
             }
 
             // 多取一些候选（图文笔记会被过滤），再并发解析直链
-            val candidates = items!!.filter { it.isVideo }.take((count * 3).coerceAtMost(18))
+            val candidates = items.filter { it.isVideo }.take((count * 3).coerceAtMost(18))
             if (candidates.isEmpty()) {
                 return@withContext Result.success(emptyList())
             }
